@@ -149,9 +149,14 @@
 
   // Rotate a small, full-resolution source patch into strand coordinates. Its
   // RGB channels remain the source photograph, including dyes and highlights.
-  function extractTexture(source, donor, size, dense) {
+  function extractTexture(source, donor, size, dense, analysis) {
+    const weight = analysis?.confidence === "high" ? 1 : analysis?.confidence === "medium" ? 0.5 : 0;
+    const strandScale = 1 + weight * ({ fine: -0.15, coarse: 0.18 }[analysis?.strandWidth] || 0);
+    // For curved hair, retain the measured flow of a slightly shorter source
+    // patch instead of averaging across bends. Original RGB is always sampled.
+    const curvature = weight * ({ wavy: 0.07, curly: 0.13, coily: 0.17 }[analysis?.texture] || 0);
     const w = Math.round(clamp(size, 12, 272));
-    const h = Math.round(clamp(size * 1.3, 16, 280));
+    const h = Math.round(clamp(size * 1.3 * (1 - curvature), 16, 280));
     const tile = canvas(w, h);
     const ctx = tile.getContext("2d", { willReadFrequently: true });
     const nx = -donor.dy, ny = donor.dx;
@@ -223,7 +228,7 @@
       }
       if (weight) profile[x] /= weight;
     }
-    const radius = Math.round(clamp(size / 13, 2, 7));
+    const radius = Math.round(clamp(size * strandScale / 13, 2, 7));
     const relief = new Float32Array(w);
     let positive = 0, negative = 0;
     for (let x = 0; x < w; x++) {
@@ -248,8 +253,10 @@
     }
     const coverage = new Float32Array(w);
     const frequency = Math.sqrt(curvaturePower / (slopePower + 0.01));
-    const softness = 1 - smooth((frequency - 0.13) / 0.22) * smooth((Math.sqrt(slopePower / w) - 1.0) / 4);
-    const sigma = clamp(0.58 + softness + size * 0.0015, 0.6, 2);
+    const measuredSoftness = 1 - smooth((frequency - 0.13) / 0.22) * smooth((Math.sqrt(slopePower / w) - 1.0) / 4);
+    const focusBias = weight * ({ soft: 0.13, sharp: -0.09 }[analysis?.focus] || 0);
+    const softness = clamp(measuredSoftness + focusBias, 0, 1);
+    const sigma = clamp((0.58 + softness + size * 0.0015) * strandScale, 0.6, 2);
     for (let x = 1; x < w - 1; x++) {
       const value = strengths[x];
       if (value < Math.max(0.09, strongest * 0.10) ||
@@ -365,12 +372,12 @@
     }
   }
 
-  function paint(ctx, stroke, source) {
+  function paint(ctx, stroke, source, analysis) {
     const { points, size } = stroke;
     const dense = stroke.mode === "dense";
     let path = measure(points);
     const donor = chooseDonor(source, path, size, stroke.source);
-    const texture = extractTexture(source, donor, size, dense);
+    const texture = extractTexture(source, donor, size, dense, analysis);
     const first = points[0];
     if (path.length < size * 0.18) {
       path = measure([{ x: first.x - size * 0.46 * donor.dx, y: first.y - size * 0.46 * donor.dy },
@@ -440,7 +447,7 @@
     patch.width = patch.height = 0;
   }
 
-  function render(baseCanvas, maskCanvas, strokes, originalCanvas = baseCanvas) {
+  function render(baseCanvas, maskCanvas, strokes, originalCanvas = baseCanvas, analysis = null) {
     const { width, height } = baseCanvas;
     const output = canvas(width, height);
     if (!width || !height) return output;
@@ -461,7 +468,7 @@
         pathThrough(ctx, points, size + 3);
       } else if (mode === "strand" || mode === "dense") {
         try {
-          paint(ctx, stroke, source);
+          paint(ctx, stroke, source, analysis);
         } catch (error) {
           if (error.code !== "HAIR_TEXTURE_UNAVAILABLE") throw error;
           missingTexture = true;

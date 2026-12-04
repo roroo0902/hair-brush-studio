@@ -2,95 +2,79 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f7f7f2">
-  <title>髮筆工作室｜局部修髮</title>
-  <link rel="stylesheet" href="styles.css?v=2">
-  <script defer src="renderer.js?v=2"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#faf8f3">
+  <title>髮筆工作室｜照片修髮</title>
+  <link rel="stylesheet" href="styles.css?v=3">
+  <script defer src="renderer.js?v=3"></script>
   <script defer src="demo.js"></script>
-  <script defer src="app.js?v=2"></script>
+  <script defer src="app.js?v=3"></script>
 </head>
 <body>
-  <header class="site-header">
-    <div class="header-inner">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i></span>髮筆工作室</div>
-      <nav class="file-actions" aria-label="圖片來源">
-        <button id="demo" class="button quiet-button" type="button">載入範例</button>
-        <label class="button upload-button">
-          <span class="upload-icon" aria-hidden="true">↑</span>上傳圖片
-          <input id="file-input" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp">
-        </label>
-      </nav>
-    </div>
+  <header class="topbar">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">≋</span><h1>髮筆工作室</h1></div>
+    <nav class="file-actions" aria-label="照片">
+      <a id="private-studio" target="_blank" rel="noopener" hidden>私人工作室</a>
+      <button id="demo" class="text-button" type="button">範例</button>
+      <label class="upload-button">選照片<input id="file-input" class="sr" type="file" accept="image/jpeg,image/png,image/webp"></label>
+    </nav>
   </header>
   <main id="workspace">
-    <div class="page-heading">
-      <h1>局部修髮</h1>
-      <p>從圖片取樣髮絲，沿著髮流塗出想修整的範圍。</p>
-    </div>
-    <div class="editor-layout">
-      <section class="canvas-card" aria-label="圖片編輯區">
-        <div class="canvas-toolbar">
-          <div class="file-info">
-            <span class="file-dot" aria-hidden="true"></span><span id="filename">範例圖片</span>
-          </div>
-          <div class="history-tools">
-            <button id="undo" class="icon-button history-button" type="button" aria-label="復原上一筆" title="復原上一筆" disabled><span aria-hidden="true">↶</span></button>
-            <button id="redo" class="icon-button history-button" type="button" aria-label="重做上一筆" title="重做上一筆" disabled><span aria-hidden="true">↷</span></button>
-            <span class="toolbar-divider" aria-hidden="true"></span>
-            <button id="compare" class="compare-button" type="button" aria-pressed="false"><span class="split-icon" aria-hidden="true"></span>原圖</button>
-          </div>
+    <section class="photo" aria-label="照片編輯區">
+      <div class="photo-bar">
+        <span id="filename">範例照片</span>
+        <div class="history-tools">
+          <button id="undo" class="icon-button" type="button" aria-label="復原" title="復原" disabled>↶</button>
+          <button id="redo" class="icon-button" type="button" aria-label="重做" title="重做" disabled>↷</button>
+          <button id="compare" type="button" aria-pressed="false">看原圖</button>
         </div>
-        <div id="stage" class="stage">
-          <canvas id="canvas" width="1000" height="1000" aria-label="修髮畫布，拖曳畫筆可標記要修改的區域">請使用支援畫布的瀏覽器。</canvas>
-          <canvas id="loupe" width="180" height="180" hidden aria-hidden="true"></canvas>
+      </div>
+      <div id="stage">
+        <canvas id="canvas" width="900" height="950" aria-label="照片。用手指或滑鼠拖曳即可畫出補髮範圍。">請使用支援畫布的瀏覽器。</canvas>
+        <canvas id="loupe" width="160" height="160" hidden aria-hidden="true"></canvas>
+      </div>
+      <p id="status" role="status" aria-live="polite">選照片開始，或在範例上試畫。</p>
+    </section>
+    <aside class="tools" aria-label="修髮工具">
+      <section class="texture">
+        <div class="section-line">
+          <h2>髮質來源</h2><button id="auto-texture" class="text-button" type="button" hidden>改自動</button>
         </div>
-        <div class="canvas-status"><span aria-hidden="true" class="status-dot"></span><p id="status" role="status" aria-live="polite">可直接在範例圖片上試畫，或上傳自己的圖片。</p></div>
+        <div class="sample-row">
+          <button id="pick-texture" class="sample-button" type="button" aria-pressed="false" aria-describedby="texture-hint"><canvas id="texture-swatch" width="56" height="56" hidden aria-label="選取的原圖髮束"></canvas>從原圖取樣</button>
+          <button id="analyze" class="ai-button" type="button" hidden>AI 分析髮質</button>
+        </div>
+        <p id="texture-hint" class="helper">自動從落筆附近取樣。</p>
+        <p id="profile-info" class="helper" role="status" hidden></p>
       </section>
-      <aside class="tool-panel" aria-label="編輯工具">
-        <section class="texture-section" aria-labelledby="texture-title">
-          <div class="texture-toolbar">
-            <h2 id="texture-title">髮絲取樣</h2>
-            <button id="pick-texture" class="button sample-button" type="button" aria-pressed="false" aria-describedby="texture-hint">從原圖取樣</button>
-          </div>
-          <div class="texture-details">
-            <canvas id="texture-swatch" width="64" height="64" aria-label="已選取的髮絲紋理" hidden></canvas>
-            <p id="texture-hint" aria-live="polite">目前自動取樣，可指定圖片中的一處頭髮。</p>
-            <button id="auto-texture" type="button" class="reset-texture" hidden>改用自動</button>
-          </div>
-        </section>
-        <section class="brush-section" aria-labelledby="brush-title">
-          <h2 id="brush-title">畫筆工具</h2>
-          <div class="tool-list" role="group" aria-labelledby="brush-title">
-            <button type="button" class="tool-choice" data-mode="strand" aria-pressed="true">
-              <span class="tool-icon"><i class="strand-icon" aria-hidden="true"></i></span>
-              <span class="tool-copy"><strong>碎髮</strong><small>補上細緻髮絲</small></span>
-              <span class="selection" aria-hidden="true"></span>
-            </button>
-            <button type="button" class="tool-choice" data-mode="dense" aria-pressed="false">
-              <span class="tool-icon"><i class="dense-icon" aria-hidden="true"></i></span>
-              <span class="tool-copy"><strong>濃密髮</strong><small>增加局部髮量</small></span>
-              <span class="selection" aria-hidden="true"></span>
-            </button>
-            <button type="button" class="tool-choice" data-mode="erase" aria-pressed="false">
-              <span class="tool-icon"><i class="erase-icon" aria-hidden="true"></i></span>
-              <span class="tool-copy"><strong>橡皮擦</strong><small>擦除範圍標記</small></span>
-              <span class="selection" aria-hidden="true"></span>
-            </button>
-          </div>
-          <div class="brush-size">
-            <div class="size-heading"><label for="size">筆刷大小</label><span class="size-reading"><output id="size-value" for="size">32</output><span> px</span></span></div>
-            <input type="range" id="size" min="4" max="120" step="1" value="32" aria-label="筆刷大小，像素">
-          </div>
-        </section>
-        <div class="result-actions">
-          <button id="preview" class="button primary-button" type="button" disabled><span aria-hidden="true">✧</span>產生預覽</button>
-          <button id="apply" class="button primary-button" type="button" hidden><span aria-hidden="true">✓</span>套用效果</button>
-          <button id="back" class="button secondary-button" type="button" hidden>返回修改</button>
-          <button id="download" class="button secondary-button" type="button"><span class="download-icon" aria-hidden="true">↓</span>下載 PNG</button>
+      <section class="brush">
+        <h2>畫筆</h2>
+        <div class="brush-row" role="group" aria-label="畫筆">
+          <button type="button" data-mode="strand" aria-pressed="true">碎髮</button>
+          <button type="button" data-mode="dense" aria-pressed="false">濃密髮</button>
+          <button type="button" data-mode="erase" aria-pressed="false">橡皮擦</button>
         </div>
-      </aside>
-    </div>
+        <div class="size-row">
+          <label for="size">粗細</label>
+          <input type="range" id="size" min="4" max="120" step="1" value="32">
+          <output id="size-value" for="size">32</output>
+        </div>
+      </section>
+      <div class="preview-row">
+        <button id="preview" class="primary" type="button" disabled>預覽補髮</button>
+        <button id="back" type="button" hidden>返回修改</button>
+        <button id="apply" class="primary" type="button" hidden>套用效果</button>
+      </div>
+      <section id="export-panel" class="export-panel">
+        <h2>儲存照片</h2>
+        <div class="save-row">
+          <button id="download" type="button">下載 PNG</button>
+          <button id="save-original" type="button" hidden>原圖存 Drive</button>
+          <button id="save-edited" type="button" hidden>成品存 Drive</button>
+        </div>
+        <p id="save-info" class="helper" role="status" hidden></p>
+      </section>
+    </aside>
   </main>
 </body>
 </html>

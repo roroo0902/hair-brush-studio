@@ -13,17 +13,27 @@
   const pickTexture = byId('pick-texture');
   const autoTexture = byId('auto-texture');
   const swatch = byId('texture-swatch');
+  const privateStudio = !!window.google?.script?.run;
+  const driveLimit = 16 * 1024 * 1024;
+  const profileLabels = {
+    strandWidth: {fine:'細髮', medium:'中等髮絲', coarse:'粗髮'},
+    texture: {straight:'直髮', wavy:'波浪', curly:'捲髮', coily:'緊密捲髮'},
+    focus: {soft:'柔焦', balanced:'自然焦距', sharp:'清晰'},
+    confidence: {low:'低', medium:'中', high:'高'}
+  };
 
   let original, base, preview, baseMarker;
   let history = [], cursor = 0, pending = [];
   let mode = 'strand', active = null, pointerId = null;
   let donor = null, picking = false, pickPoint = null;
+  let profile = null, originalFile = null, aiReady = null, cloudBusy = false;
+  let saveIds = new WeakMap();
   let hasMarks = false, comparing = false, busy = false;
   let imageName = '', loadId = 0, frame = 0;
   const say = message => { byId('status').textContent = message; };
 
   function controls() {
-    const locked = busy || !!preview || comparing || !!active || picking;
+    const locked = busy || cloudBusy || !!preview || comparing || !!active || picking;
     modes.forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
       button.disabled = locked;
@@ -35,14 +45,18 @@
     byId('preview').hidden = !!preview;
     byId('preview').disabled = locked || !hasMarks;
     byId('apply').hidden = byId('back').hidden = !preview;
-    byId('apply').disabled = byId('back').disabled = busy || comparing;
-    byId('compare').disabled = busy || picking || !!active || !(preview || cursor);
+    byId('apply').disabled = byId('back').disabled = busy || cloudBusy || comparing;
+    byId('compare').disabled = busy || cloudBusy || picking || !!active || !(preview || cursor);
     byId('compare').setAttribute('aria-pressed', String(comparing));
-    byId('download').disabled = busy || picking || !!active || !!preview || hasMarks || comparing;
-    pickTexture.disabled = autoTexture.disabled = busy || !!preview || comparing || !!active || !!pickPoint;
+    byId('download').disabled = locked || hasMarks;
+    pickTexture.disabled = autoTexture.disabled = busy || cloudBusy || !!preview || comparing || !!active || !!pickPoint;
     pickTexture.setAttribute('aria-pressed', String(picking));
     autoTexture.hidden = !donor;
     swatch.hidden = !donor;
+    byId('analyze').disabled = locked;
+    byId('save-original').disabled = busy || cloudBusy || !!active || picking;
+    byId('save-edited').disabled = locked || hasMarks || !baseMarker;
+    fileInput.disabled = byId('demo').disabled = cloudBusy;
     canvas.style.cursor = locked && !active && !picking ? 'default' : 'crosshair';
   }
 
@@ -123,18 +137,36 @@
   function showTexture() {
     byId('texture-hint').textContent = picking ? '點選原圖中的髮束，放開即可取樣。' :
       donor ? '本次預覽使用這處原圖髮質。' : '自動從落筆附近尋找髮質。';
+    const info = byId('profile-info');
+    info.hidden = !privateStudio;
+    if (privateStudio) {
+      if (profile) {
+        const description = [profileLabels.strandWidth[profile.strandWidth], profileLabels.texture[profile.texture], profileLabels.focus[profile.focus]].join(' · ');
+        info.textContent = profile.confidence === 'low' ? description + '（信心較低，本次沿用原圖取樣）' : description + '（已用於本次補髮）';
+      } else {
+        info.textContent = aiReady === false ? 'AI 尚待設定 GAS 金鑰。' : '按 AI 分析會將選取的髮束裁圖送至 OpenAI。';
+      }
+    }
     if (!donor) return;
-    const side = Math.min(48, original.width, original.height);
-    const x = Math.max(0, Math.min(original.width - side, donor.x - side / 2));
-    const y = Math.max(0, Math.min(original.height - side, donor.y - side / 2));
+    const { side, x, y } = sampleBounds();
     const thumb = swatch.getContext('2d');
     thumb.clearRect(0, 0, swatch.width, swatch.height);
     thumb.drawImage(original, x, y, side, side, 0, 0, swatch.width, swatch.height);
   }
 
-  function renderBatch(strokes, texture) {
+  function sampleBounds() {
+    const shortest = Math.min(original.width, original.height);
+    const side = Math.max(1, Math.min(256, Math.ceil(shortest / 3)));
+    return {
+      side,
+      x: Math.max(0, Math.min(original.width - side, Math.round(donor.x - side / 2))),
+      y: Math.max(0, Math.min(original.height - side, Math.round(donor.y - side / 2)))
+    };
+  }
+
+  function renderBatch(strokes, texture, analysis) {
     const sourced = texture ? strokes.map(stroke => ({ ...stroke, source: texture })) : strokes;
-    return HairRenderer.render(base, mask, sourced, original);
+    return HairRenderer.render(base, mask, sourced, original, analysis);
   }
 
   // A commit marker groups the preceding brush strokes into one applied edit.
@@ -149,7 +181,7 @@
       for (const action of actions.slice(0, last + 1)) {
         if (action.apply) {
           rebuildMask(group);
-          base = renderBatch(group, action.source);
+          base = renderBatch(group, action.source, action.profile);
           group = [];
         } else group.push(action);
       }
@@ -176,11 +208,23 @@
     if (captured !== null && canvas.hasPointerCapture(captured)) canvas.releasePointerCapture(captured);
   }
 
-  function reset(image, name, note) {
+  function canStoreOriginal(file) {
+    return file && file.size <= driveLimit && ['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
+  }
+
+  function reset(image, name, note, file = null) {
     stopStroke();
     original = base = image;
     picking = false;
     donor = null;
+    profile = null;
+    originalFile = file;
+    saveIds = new WeakMap();
+    const saveWorkingCopy = file && !canStoreOriginal(file);
+    byId('save-original').textContent = saveWorkingCopy ? '底圖存 Drive' : '原圖存 Drive';
+    byId('save-original').title = saveWorkingCopy ? '此原檔的大小或格式超出支援範圍，將儲存編輯尺寸的 PNG。' : '';
+    byId('save-info').hidden = true;
+    byId('save-info').replaceChildren();
     mode = 'strand';
     preview = baseMarker = undefined;
     history = []; cursor = 0; pending = [];
@@ -192,12 +236,12 @@
     showTexture();
     schedulePaint();
     controls();
-    say(note);
+    say(saveWorkingCopy && privateStudio ? '此原檔的大小或格式超出 Drive 儲存範圍，可選「底圖存 Drive」保存編輯尺寸的 PNG。' : note);
   }
 
   function openDemo() {
     ++loadId;
-    reset(BrushDemo.create(), '髮型示範圖', '可在範例上試畫，或按「上傳圖片」開啟自己的照片。');
+    reset(BrushDemo.create(), '髮型示範圖', '可在範例上試畫，或按「選照片」開啟自己的照片。');
   }
 
   function location(event) {
@@ -223,6 +267,7 @@
   };
   autoTexture.onclick = () => {
     donor = null;
+    profile = null;
     setPicking(false);
     say('已改為自動取樣，可重新預覽目前的筆跡。');
   };
@@ -236,7 +281,7 @@
     if (event.cancelable) event.preventDefault();
   }, { passive: false });
   canvas.addEventListener('pointerdown', event => {
-    if (busy || preview || comparing || pointerId !== null || event.button !== 0 || !event.isPrimary) return;
+    if (busy || cloudBusy || preview || comparing || pointerId !== null || event.button !== 0 || !event.isPrimary) return;
     if (picking) {
       pickPoint = location(event);
       pointerId = event.pointerId;
@@ -279,6 +324,7 @@
       if (point.x >= 0 && point.x < original.width && point.y >= 0 && point.y < original.height &&
           original.getContext('2d').getImageData(Math.floor(point.x), Math.floor(point.y), 1, 1).data[3] > 32) {
         donor = point;
+        profile = null;
         setPicking(false);
         say(hasMarks ? '已更新髮質，可直接重新預覽目前的筆跡。' : '已取樣。沿著想延伸的方向畫出補髮範圍。');
       } else {
@@ -315,7 +361,7 @@
   size.addEventListener('input', controls);
   function moveHistory(delta) {
     const crossed = history[delta < 0 ? cursor - 1 : cursor];
-    if (crossed.apply) { donor = crossed.source || null; showTexture(); }
+    if (crossed.apply) { donor = crossed.source || null; profile = crossed.profile || null; showTexture(); }
     cursor += delta;
     restore();
     say(delta < 0 ? '已復原一步。' : '已重做一步。');
@@ -330,7 +376,7 @@
     requestAnimationFrame(() => setTimeout(() => {
       if (generation !== loadId) return;
       try {
-        preview = renderBatch(pending, donor);
+        preview = renderBatch(pending, donor, profile);
         say('效果預覽中。可以比較原圖、返回調整，或套用這次修改。');
       } catch (error) {
         say(error.code === 'HAIR_TEXTURE_UNAVAILABLE'
@@ -347,7 +393,7 @@
     schedulePaint(); controls(); say('已返回畫筆，剛才的標記仍保留。');
   };
   byId('apply').onclick = () => {
-    baseMarker = { apply: true, source: donor };
+    baseMarker = { apply: true, source: donor, profile };
     push(baseMarker);
     base = preview;
     preview = undefined;
@@ -395,8 +441,8 @@
       const source = document.createElement('canvas');
       source.width = Math.max(1, Math.round(image.naturalWidth * scale));
       source.height = Math.max(1, Math.round(image.naturalHeight * scale));
-      source.getContext('2d').drawImage(image, 0, 0, source.width, source.height);
-      reset(source, file.name, '圖片已開啟，編輯尺寸為 ' + source.width + ' × ' + source.height + ' 像素。');
+      source.getContext('2d', { willReadFrequently: true }).drawImage(image, 0, 0, source.width, source.height);
+      reset(source, file.name, '已開啟 ' + source.width + ' × ' + source.height + ' 圖片。取樣或沿髮流畫出補髮範圍。', file);
     } catch {
       if (generation === loadId) say('無法讀取這個圖片檔，請選擇 JPG、PNG 或 WebP。');
     } finally {
@@ -404,5 +450,114 @@
       if (generation === loadId) { busy = false; controls(); }
     }
   });
+  function callServer(method, payload) {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('連線逾時，請重試同一項操作。')), 75000);
+      const runner = window.google.script.run.withSuccessHandler(value => {
+        clearTimeout(timeout); resolve(value);
+      }).withFailureHandler(error => {
+        clearTimeout(timeout); reject(new Error(error?.message || '無法連線到私人工作室。'));
+      });
+      if (payload === undefined) runner[method]();
+      else runner[method](payload);
+    });
+  }
+
+  function readAsDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('目前無法讀取照片。'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function toPng(image) {
+    return new Promise((resolve, reject) => image.toBlob(blob => {
+      if (blob) resolve(blob);
+      else reject(new Error('瀏覽器無法產生這張 PNG。'));
+    }, 'image/png'));
+  }
+
+  function saveId(version) {
+    let id = saveIds.get(version);
+    if (!id) {
+      id = crypto.randomUUID();
+      saveIds.set(version, id);
+    }
+    return id;
+  }
+
+  async function savePhoto(kind) {
+    if (cloudBusy || busy) return;
+    cloudBusy = true; controls();
+    const info = byId('save-info');
+    info.hidden = false;
+    info.textContent = '正在存入私人 Drive…';
+    try {
+      const edited = kind === 'edited';
+      const useFile = !edited && canStoreOriginal(originalFile);
+      const blob = useFile ? originalFile : await toPng(edited ? base : original);
+      if (blob.size > driveLimit) throw new Error('這張圖片超過 16 MiB，請先下載 PNG 保存到裝置。');
+      const stem = imageName.replace(/\.[^.]+$/, '');
+      const suffix = edited ? '-修髮.png' : originalFile ? '-編輯底圖.png' : '.png';
+      const result = await callServer('savePhoto', {
+        requestId: saveId(edited ? baseMarker : original), kind,
+        name: useFile ? originalFile.name : stem + suffix, dataUrl: await readAsDataUrl(blob)
+      });
+      const url = new URL(result.url);
+      if (url.origin !== 'https://drive.google.com') throw new Error('已收到存檔回應，請在試算表的照片紀錄核對。');
+      const link = document.createElement('a');
+      link.href = url.href; link.rel = 'noopener'; link.target = '_blank'; link.textContent = '在 Drive 開啟';
+      const saved = edited ? '成品' : !useFile && originalFile ? '編輯尺寸底圖' : '原圖';
+      info.replaceChildren(saved + '已儲存。', link);
+    } catch (error) { info.textContent = error.message; }
+    finally { cloudBusy = false; controls(); }
+  }
+
+  function checkedProfile(data) {
+    const result = {};
+    for (const [field, allowed] of Object.entries(profileLabels)) {
+      if (!data || !Object.prototype.hasOwnProperty.call(allowed, data[field])) throw new Error('AI 回傳的髮質資料無法套用。');
+      result[field] = data[field];
+    }
+    return Object.freeze(result);
+  }
+
+  async function analyzeSample() {
+    if (cloudBusy || busy) return;
+    cloudBusy = true; controls();
+    try {
+      if (!aiReady) aiReady = !!(await callServer('studioStatus')).aiReady;
+      if (!aiReady) throw new Error('請在 Apps Script 的「專案設定 → 指令碼屬性」加入 OPENAI_API_KEY，再按分析。');
+      if (!donor) {
+        setPicking(true);
+        say('請點選要分析的髮束，再按「AI 分析髮質」。只會傳送選取位置附近的裁圖。');
+        return;
+      }
+      const { x, y, side } = sampleBounds();
+      if (side < 12) throw new Error('圖片太小，請選擇較清楚的髮束照片。');
+      const crop = document.createElement('canvas');
+      crop.width = crop.height = side;
+      const cropCtx = crop.getContext('2d');
+      cropCtx.fillStyle = '#fafafa'; cropCtx.fillRect(0, 0, side, side);
+      cropCtx.drawImage(original, x, y, side, side, 0, 0, side, side);
+      say('正在分析選取的髮束…');
+      const response = await callServer('analyzeTexture', { dataUrl: crop.toDataURL('image/jpeg', 0.91) });
+      profile = checkedProfile(response);
+      say(profile.confidence === 'low' ? '這處髮絲不夠清楚，可換一處重新分析。' : '髮質已分析，可以畫出範圍並預覽效果。');
+    } catch (error) { say(error.message); }
+    finally { cloudBusy = false; showTexture(); controls(); }
+  }
+
+  if (privateStudio) {
+    byId('analyze').hidden = byId('save-original').hidden = byId('save-edited').hidden = false;
+    byId('analyze').onclick = analyzeSample;
+    byId('save-original').onclick = () => savePhoto('original');
+    byId('save-edited').onclick = () => savePhoto('edited');
+    callServer('studioStatus').then(status => { aiReady = !!status.aiReady; showTexture(); }).catch(() => {});
+  } else if (byId('private-studio').hasAttribute('href')) {
+    byId('private-studio').hidden = false;
+  }
   openDemo();
 })();
