@@ -13,6 +13,7 @@
   const pickTexture = byId('pick-texture');
   const autoTexture = byId('auto-texture');
   const swatch = byId('texture-swatch');
+  const sourceMarker = byId('source-marker');
   const privateStudio = !!window.google?.script?.run;
   const driveLimit = 16 * 1024 * 1024;
   const profileLabels = {
@@ -25,7 +26,7 @@
   let original, base, preview, baseMarker;
   let history = [], cursor = 0, pending = [];
   let mode = 'strand', active = null, pointerId = null;
-  let donor = null, picking = false, pickPoint = null;
+  let donor = null, cloneSource = null, picking = false, pickPoint = null;
   let profile = null, originalFile = null, aiReady = null, cloudBusy = false;
   let saveIds = new WeakMap();
   let hasMarks = false, comparing = false, busy = false;
@@ -39,7 +40,9 @@
       button.disabled = locked;
     });
     size.disabled = locked;
-    byId('size-value').value = size.value;
+    const percent = Math.round(100 * (Number(size.value) - Number(size.min)) / (Number(size.max) - Number(size.min))) + '%';
+    byId('size-value').value = percent;
+    size.setAttribute('aria-valuetext', percent);
     byId('undo').disabled = locked || !cursor;
     byId('redo').disabled = locked || cursor === history.length;
     byId('preview').hidden = !!preview;
@@ -51,8 +54,9 @@
     byId('download').disabled = locked || hasMarks;
     pickTexture.disabled = autoTexture.disabled = busy || cloudBusy || !!preview || comparing || !!active || !!pickPoint;
     pickTexture.setAttribute('aria-pressed', String(picking));
-    autoTexture.hidden = !donor;
-    swatch.hidden = !donor;
+    autoTexture.hidden = mode === 'clone' || !donor;
+    swatch.hidden = !(mode === 'clone' ? cloneSource : donor);
+    byId('analyze').hidden = !privateStudio || mode === 'clone' || mode === 'erase';
     byId('analyze').disabled = locked;
     byId('save-original').disabled = busy || cloudBusy || !!active || picking;
     byId('save-edited').disabled = locked || hasMarks || !baseMarker;
@@ -71,6 +75,20 @@
     }
     if (active) drawLoupe(active.points[active.points.length - 1], active.size);
     if (pickPoint) drawLoupe(pickPoint, 0);
+    positionSourceMarker();
+  }
+
+  function positionSourceMarker() {
+    sourceMarker.hidden = mode !== 'clone' || !cloneSource || !!preview || comparing || picking;
+    if (sourceMarker.hidden) return;
+    const point = active?.points[active.points.length - 1];
+    const dx = point ? point.x - active.points[0].x : 0;
+    const dy = point ? point.y - active.points[0].y : 0;
+    const x = cloneSource.x + dx, y = cloneSource.y + dy;
+    if (x < 0 || x >= canvas.width || y < 0 || y >= canvas.height) { sourceMarker.hidden = true; return; }
+    const bounds = canvas.getBoundingClientRect(), stage = byId('stage').getBoundingClientRect();
+    sourceMarker.style.left = (bounds.left - stage.left + x * bounds.width / canvas.width) + 'px';
+    sourceMarker.style.top = (bounds.top - stage.top + y * bounds.height / canvas.height) + 'px';
   }
 
   function schedulePaint() {
@@ -102,6 +120,12 @@
     lens.stroke();
   }
 
+  function brushDiameter() {
+    // At the reference slider position (39), the observed brush spans
+    // about 4.23% of the image width on both the phone and desktop.
+    return canvas.width * 0.0423 * Number(size.value) / 39;
+  }
+
   function ink(stroke, points) {
     const diameter = stroke.mode === 'erase' ? stroke.size + 3 : stroke.size;
     maskCtx.save();
@@ -109,6 +133,11 @@
     maskCtx.fillStyle = maskCtx.strokeStyle = '#ed596b';
     maskCtx.lineWidth = diameter;
     maskCtx.lineCap = maskCtx.lineJoin = 'round';
+    if (points.length > 1 && stroke !== active && (stroke.mode === 'strand' || stroke.mode === 'dense')) {
+      taperMask(points, diameter);
+      maskCtx.restore();
+      return;
+    }
     maskCtx.beginPath();
     if (points.length === 1) {
       maskCtx.arc(points[0].x, points[0].y, diameter / 2, 0, Math.PI * 2);
@@ -119,6 +148,46 @@
       maskCtx.stroke();
     }
     maskCtx.restore();
+  }
+
+  // When the gesture finishes its length is known. Round joins follow the
+  // gesture, then progressively smaller discs form the tapered tip.
+  function taperMask(points, diameter) {
+    const lengths = [0];
+    for (let i = 1; i < points.length; i++) {
+      lengths.push(lengths[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
+    }
+    const total = lengths[lengths.length - 1];
+    const taper = Math.min(total * 0.56, diameter * 2);
+    const radius = distance => diameter * 0.5 * (0.06 + 0.94 * Math.min(1, (total - distance) / Math.max(0.01, taper)));
+    maskCtx.beginPath();
+    function cap(x, y, r) {
+      maskCtx.moveTo(x + r, y);
+      maskCtx.arc(x, y, r, 0, Math.PI * 2);
+    }
+    cap(points[0].x, points[0].y, radius(0));
+    for (let i = 1; i < points.length; i++) {
+      const start = points[i - 1], end = points[i];
+      const length = lengths[i] - lengths[i - 1];
+      if (!length) continue;
+      const dx = (end.x - start.x) / length, dy = (end.y - start.y) / length;
+      const turn = total - taper - lengths[i - 1];
+      const stops = turn > 0 && turn < length ? [turn, length] : [length];
+      let previous = 0;
+      for (const stop of stops) {
+        const r0 = radius(lengths[i - 1] + previous), r1 = radius(lengths[i - 1] + stop);
+        const x0 = start.x + dx * previous, y0 = start.y + dy * previous;
+        const x1 = start.x + dx * stop, y1 = start.y + dy * stop;
+        maskCtx.moveTo(x0 + dy * r0, y0 - dx * r0);
+        maskCtx.lineTo(x1 + dy * r1, y1 - dx * r1);
+        maskCtx.lineTo(x1 - dy * r1, y1 + dx * r1);
+        maskCtx.lineTo(x0 - dy * r0, y0 + dx * r0);
+        maskCtx.closePath();
+        cap(x1, y1, r1);
+        previous = stop;
+      }
+    }
+    maskCtx.fill();
   }
 
   function rebuildMask(strokes) {
@@ -135,11 +204,20 @@
   }
 
   function showTexture() {
-    byId('texture-hint').textContent = picking ? '點選原圖中的髮束，放開即可取樣。' :
-      donor ? '本次預覽使用這處原圖髮質。' : '自動從落筆附近尋找髮質。';
+    const cloning = mode === 'clone';
+    const sample = cloning ? cloneSource : donor;
+    byId('source-section').hidden = mode === 'erase';
+    byId('source-heading').textContent = cloning ? '複製來源' : '髮質來源';
+    byId('source-label').textContent = cloning ? (cloneSource ? '換複製來源' : '選複製來源') : '從原圖取樣';
+    if (cloning) {
+      byId('texture-hint').textContent = '1:1 平移原圖，筆刷圈內的頭髮和背景都會一起複製。';
+    } else {
+      byId('texture-hint').textContent = picking ? '點選原圖中的髮束，放開即可取樣。' :
+        donor ? '碎髮與濃密髮會參考這處髮質。' : '直接沿髮流畫，會自動從附近取樣。';
+    }
     const info = byId('profile-info');
-    info.hidden = !privateStudio;
-    if (privateStudio) {
+    info.hidden = !privateStudio || cloning || mode === 'erase';
+    if (!info.hidden) {
       if (profile) {
         const description = [profileLabels.strandWidth[profile.strandWidth], profileLabels.texture[profile.texture], profileLabels.focus[profile.focus]].join(' · ');
         info.textContent = profile.confidence === 'low' ? description + '（信心較低，本次沿用原圖取樣）' : description + '（已用於本次補髮）';
@@ -147,8 +225,11 @@
         info.textContent = aiReady === false ? 'AI 尚待設定 GAS 金鑰。' : '按 AI 分析會將選取的髮束裁圖送至 OpenAI。';
       }
     }
-    if (!donor) return;
-    const { side, x, y } = sampleBounds();
+    if (!sample) return;
+    const diameter = brushDiameter();
+    const { x, y, side } = cloning
+      ? { x: sample.x - diameter / 2, y: sample.y - diameter / 2, side: diameter }
+      : sampleBounds();
     const thumb = swatch.getContext('2d');
     thumb.clearRect(0, 0, swatch.width, swatch.height);
     thumb.drawImage(original, x, y, side, side, 0, 0, swatch.width, swatch.height);
@@ -165,7 +246,9 @@
   }
 
   function renderBatch(strokes, texture, analysis) {
-    const sourced = texture ? strokes.map(stroke => ({ ...stroke, source: texture })) : strokes;
+    const sourced = texture ? strokes.map(stroke =>
+      stroke.mode === 'strand' || stroke.mode === 'dense' ? { ...stroke, source: texture } : stroke
+    ) : strokes;
     return HairRenderer.render(base, mask, sourced, original, analysis);
   }
 
@@ -217,6 +300,7 @@
     original = base = image;
     picking = false;
     donor = null;
+    cloneSource = null;
     profile = null;
     originalFile = file;
     saveIds = new WeakMap();
@@ -241,7 +325,7 @@
 
   function openDemo() {
     ++loadId;
-    reset(BrushDemo.create(), '髮型示範圖', '可在範例上試畫，或按「選照片」開啟自己的照片。');
+    reset(BrushDemo.create(), '髮型示範圖', '沿髮流畫出紅色範圍，再按「生成預覽」。按「選照片」可換成自己的照片。');
   }
 
   function location(event) {
@@ -263,7 +347,7 @@
 
   pickTexture.onclick = () => {
     setPicking(!picking);
-    say(picking ? '請在原圖點選一處光線、髮流與補髮處相近的頭髮。' : '已取消取樣。');
+    say(picking ? (mode === 'clone' ? '點選要複製的髮束，放開即可設定下一筆的來源。' : '請在原圖點選一處光線、髮流與補髮處相近的頭髮。') : '已取消取樣。');
   };
   autoTexture.onclick = () => {
     donor = null;
@@ -282,8 +366,9 @@
   }, { passive: false });
   canvas.addEventListener('pointerdown', event => {
     if (busy || cloudBusy || preview || comparing || pointerId !== null || event.button !== 0 || !event.isPrimary) return;
-    if (picking) {
+    if (picking || (mode === 'clone' && !cloneSource)) {
       pickPoint = location(event);
+      picking = true;
       pointerId = event.pointerId;
       canvas.setPointerCapture(pointerId);
       loupe.hidden = false;
@@ -291,10 +376,11 @@
       schedulePaint();
       return;
     }
-    if (mode === 'erase' && !hasMarks) { say('先用碎髮或濃密髮標記要修改的位置。'); return; }
+    if (mode === 'erase' && !hasMarks) { say('先用畫筆標記要修改的位置。'); return; }
     pointerId = event.pointerId;
     canvas.setPointerCapture(pointerId);
-    active = { mode, size: Number(size.value) * canvas.width / canvas.getBoundingClientRect().width, points: [location(event)] };
+    active = { mode, size: brushDiameter(), points: [location(event)] };
+    if (mode === 'clone') active.source = { ...cloneSource };
     ink(active, active.points);
     loupe.hidden = false;
     controls();
@@ -323,10 +409,11 @@
       stopStroke();
       if (point.x >= 0 && point.x < original.width && point.y >= 0 && point.y < original.height &&
           original.getContext('2d').getImageData(Math.floor(point.x), Math.floor(point.y), 1, 1).data[3] > 32) {
-        donor = point;
-        profile = null;
+        if (mode === 'clone') cloneSource = point;
+        else { donor = point; profile = null; }
         setPicking(false);
-        say(hasMarks ? '已更新髮質，可直接重新預覽目前的筆跡。' : '已取樣。沿著想延伸的方向畫出補髮範圍。');
+        if (mode === 'clone') say('來源已選好。點一下或塗過要放的位置，再按「生成預覽」。');
+        else say(hasMarks ? '已更新髮質，可直接重新預覽目前的筆跡。' : '已取樣。沿著想延伸的方向畫出補髮範圍。');
       } else {
         schedulePaint(); controls(); say('請在圖片內有頭髮的位置取樣。');
       }
@@ -355,13 +442,21 @@
 
   modes.forEach(button => button.addEventListener('click', () => {
     mode = button.dataset.mode;
-    say({ strand: '沿著髮流畫線，指定要增加細髮的位置。', dense: '在需要加深髮量的範圍順著髮流塗抹。', erase: '在紅色標記上塗抹，擦去多餘範圍。' }[mode]);
+    say({ strand: '沿著髮流畫出紅色範圍，再按「生成預覽」。', dense: '在需要加深髮量的範圍順著髮流塗抹。',
+      clone: cloneSource ? '點一下或塗過要放的位置；換一束頭髮可按「換複製來源」。' : '先在原圖點一下要複製的髮束，再點或塗過要放的位置。',
+      erase: '在紅色標記上塗抹，擦去多餘範圍。' }[mode]);
+    showTexture();
+    schedulePaint();
     controls();
   }));
-  size.addEventListener('input', controls);
+  size.addEventListener('input', () => { controls(); if (mode === 'clone') showTexture(); });
+  new ResizeObserver(positionSourceMarker).observe(canvas);
   function moveHistory(delta) {
     const crossed = history[delta < 0 ? cursor - 1 : cursor];
-    if (crossed.apply) { donor = crossed.source || null; profile = crossed.profile || null; showTexture(); }
+    if (crossed.apply) {
+      donor = crossed.source || null; cloneSource = crossed.cloneSource || null;
+      profile = crossed.profile || null; showTexture();
+    }
     cursor += delta;
     restore();
     say(delta < 0 ? '已復原一步。' : '已重做一步。');
@@ -393,7 +488,7 @@
     schedulePaint(); controls(); say('已返回畫筆，剛才的標記仍保留。');
   };
   byId('apply').onclick = () => {
-    baseMarker = { apply: true, source: donor, profile };
+    baseMarker = { apply: true, source: donor, cloneSource, profile };
     push(baseMarker);
     base = preview;
     preview = undefined;

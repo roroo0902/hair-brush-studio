@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#faf8f3">
   <title>髮筆工作室｜照片修髮</title>
-  <link rel="stylesheet" href="styles.css?v=3">
-  <script defer src="renderer.js?v=3"></script>
+  <link rel="stylesheet" href="styles.css?v=4">
+  <script defer src="renderer.js?v=4"></script>
   <script defer src="demo.js"></script>
-  <script defer src="app.js?v=3"></script>
+  <script defer src="app.js?v=4"></script>
 </head>
 <body>
   <header class="topbar">
@@ -31,37 +31,41 @@
       </div>
       <div id="stage">
         <canvas id="canvas" width="900" height="950" aria-label="照片。用手指或滑鼠拖曳即可畫出補髮範圍。">請使用支援畫布的瀏覽器。</canvas>
+        <span id="source-marker" aria-hidden="true" hidden></span>
         <canvas id="loupe" width="160" height="160" hidden aria-hidden="true"></canvas>
       </div>
       <p id="status" role="status" aria-live="polite">選照片開始，或在範例上試畫。</p>
     </section>
     <aside class="tools" aria-label="修髮工具">
-      <section class="texture">
+      <section class="brush">
+        <div class="brush-heading">
+          <h2>生髮筆</h2>
+          <button class="clone-mode" type="button" data-mode="clone" aria-pressed="false">1:1 複製原髮</button>
+        </div>
+        <div class="size-row">
+          <label for="size">大小</label>
+          <input type="range" id="size" min="4" max="120" step="1" value="39">
+          <output id="size-value" for="size">30%</output>
+        </div>
+        <div class="brush-row" role="group" aria-label="畫筆">
+          <button type="button" data-mode="dense" aria-pressed="false">濃密髮</button>
+          <button type="button" data-mode="strand" aria-pressed="true">碎髮</button>
+          <button type="button" data-mode="erase" aria-pressed="false">橡皮擦</button>
+        </div>
+      </section>
+      <section class="texture" id="source-section">
         <div class="section-line">
-          <h2>髮質來源</h2><button id="auto-texture" class="text-button" type="button" hidden>改自動</button>
+          <h2 id="source-heading">髮質來源</h2><button id="auto-texture" class="text-button" type="button" hidden>改自動</button>
         </div>
         <div class="sample-row">
-          <button id="pick-texture" class="sample-button" type="button" aria-pressed="false" aria-describedby="texture-hint"><canvas id="texture-swatch" width="56" height="56" hidden aria-label="選取的原圖髮束"></canvas>從原圖取樣</button>
+          <button id="pick-texture" class="sample-button" type="button" aria-pressed="false" aria-describedby="texture-hint"><canvas id="texture-swatch" width="56" height="56" hidden aria-label="選取的原圖髮束"></canvas><span id="source-label">從原圖取樣</span></button>
           <button id="analyze" class="ai-button" type="button" hidden>AI 分析髮質</button>
         </div>
         <p id="texture-hint" class="helper">自動從落筆附近取樣。</p>
         <p id="profile-info" class="helper" role="status" hidden></p>
       </section>
-      <section class="brush">
-        <h2>畫筆</h2>
-        <div class="brush-row" role="group" aria-label="畫筆">
-          <button type="button" data-mode="strand" aria-pressed="true">碎髮</button>
-          <button type="button" data-mode="dense" aria-pressed="false">濃密髮</button>
-          <button type="button" data-mode="erase" aria-pressed="false">橡皮擦</button>
-        </div>
-        <div class="size-row">
-          <label for="size">粗細</label>
-          <input type="range" id="size" min="4" max="120" step="1" value="32">
-          <output id="size-value" for="size">32</output>
-        </div>
-      </section>
       <div class="preview-row">
-        <button id="preview" class="primary" type="button" disabled>預覽補髮</button>
+        <button id="preview" class="primary" type="button" disabled>生成預覽</button>
         <button id="back" type="button" hidden>返回修改</button>
         <button id="apply" class="primary" type="button" hidden>套用效果</button>
       </div>

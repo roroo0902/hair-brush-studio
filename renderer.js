@@ -63,6 +63,30 @@
     return length ? { x: (b.x - a.x) / length, y: (b.y - a.y) / length } : { x: 0, y: 1 };
   }
 
+  // Average the recorded gesture at equal arc-length intervals. Pointer events
+  // arrive at uneven rates, especially during a slow diagonal touch gesture.
+  function hairPath(points, size) {
+    const raw = measure(points);
+    if (points.length < 3 || raw.length < 2) return raw;
+    const radius = Math.min(size * 0.28, raw.length * 0.2, 20);
+    const count = Math.max(2, Math.ceil(raw.length / clamp(radius * 0.4, 1, 5)));
+    const centers = [points[0]];
+    for (let i = 1; i < count; i++) {
+      const s = raw.length * i / count;
+      const span = Math.min(radius, s, raw.length - s);
+      const p = raw.at(s);
+      let x = p.x * 4, y = p.y * 4;
+      for (const sign of [-1, 1]) {
+        const near = raw.at(s + sign * span / 2), far = raw.at(s + sign * span);
+        x += 2 * near.x + far.x;
+        y += 2 * near.y + far.y;
+      }
+      centers.push({ x: x / 10, y: y / 10 });
+    }
+    centers.push(points[points.length - 1]);
+    return measure(centers);
+  }
+
   function readSource(image) {
     const width = image.width, height = image.height;
     const bytes = image.getContext("2d").getImageData(0, 0, width, height).data;
@@ -149,13 +173,14 @@
 
   // Rotate a small, full-resolution source patch into strand coordinates. Its
   // RGB channels remain the source photograph, including dyes and highlights.
-  function extractTexture(source, donor, size, dense, analysis) {
+  function extractTexture(source, donor, size, dense, analysis, targetLight) {
+    const matchSample = Number.isFinite(targetLight);
     const weight = analysis?.confidence === "high" ? 1 : analysis?.confidence === "medium" ? 0.5 : 0;
     const strandScale = 1 + weight * ({ fine: -0.15, coarse: 0.18 }[analysis?.strandWidth] || 0);
     // For curved hair, retain the measured flow of a slightly shorter source
     // patch instead of averaging across bends. Original RGB is always sampled.
     const curvature = weight * ({ wavy: 0.07, curly: 0.13, coily: 0.17 }[analysis?.texture] || 0);
-    const w = Math.round(clamp(size, 12, 272));
+    const w = Math.round(clamp(size, 12, matchSample ? Math.max(source.width, source.height) : 272));
     const h = Math.round(clamp(size * 1.3 * (1 - curvature), 16, 280));
     const tile = canvas(w, h);
     const ctx = tile.getContext("2d", { willReadFrequently: true });
@@ -180,6 +205,59 @@
     const contact = source.light(donor.x, donor.y);
     const center = (2 * contact + median) / 3;
     const span = high - low;
+    if (matchSample) {
+      // Preserve the donor's actual cross-section, including its subpixel
+      // edges. Construct a matte against the donor's measured background tone
+      // so a fine fiber stays fine when transferred onto a different color.
+      const percentile = p => samples[Math.floor((samples.length - 1) * p)];
+      const dark = percentile(0.025), light = percentile(0.975);
+      const pale = dark > 135 || (light >= 118 && (contact > median + Math.max(8, span * 0.18) ||
+        (center > 142 && contact >= median - 8 && median < (light + dark) / 2)));
+      const background = pale ? dark : light;
+      const foreground = pale ? light : dark;
+      const contrast = foreground - background;
+      const bg = [0, 0, 0];
+      let count = 0, gradientPower = 0, gradientCount = 0;
+      for (let i = 0; i < luma.length; i++) {
+        const k = i * 4;
+        if (i % w > 0 && i % w < w - 1 && rgba[k - 1] > 160 && rgba[k + 7] > 160) {
+          gradientPower += ((luma[i + 1] - luma[i - 1]) / 2) ** 2;
+          gradientCount++;
+        }
+        if (rgba[k + 3] < 160 || Math.abs(luma[i] - background) > 3) continue;
+        for (let c = 0; c < 3; c++) bg[c] += rgba[k + c];
+        count++;
+      }
+      for (let c = 0; c < 3; c++) bg[c] = count ? bg[c] / count : background;
+      const gradient = Math.sqrt(gradientPower / Math.max(1, gradientCount)) / Math.max(4, Math.abs(contrast));
+      // A defocused band has a gradual transverse gradient. Blend its boundary
+      // into the new hairline; retain sharp donor edges at their native width.
+      const softness = 1 - smooth((gradient - 0.045) / 0.065);
+      const softBand = softness * (1 - smooth((Math.abs(contrast) - 40) / 40));
+      const baseCoverage = dense ? 0.90 : 0.32;
+      const relativeContrast = Math.min(1, Math.abs(contrast) / Math.max(1, Math.abs(targetLight - foreground)));
+      for (let i = 0; i < luma.length; i++) {
+        const k = i * 4;
+        if (!rgba[k + 3]) continue;
+        const signal = Math.abs(contrast) < 2 ? 1 : clamp((luma[i] - background) / contrast, 0, 1);
+        // A dense lock retains its internal highlights. If the donor spans
+        // hair and bright skin (or light hair on dark ground), separate them.
+        const floor = dense && Math.abs(contrast) < 80 ? 0.96 : 0;
+        // On a defocused, low-contrast lock the lightest pixels are still hair.
+        // Treating them as holes would amplify a small tonal difference into
+        // opaque stripes on skin. Retain the measured contrast at the target.
+        const bandCoverage = baseCoverage + (1 - baseCoverage) * signal * relativeContrast;
+        const alpha = (1 - softBand) * (floor + (1 - floor) * signal) + softBand * bandCoverage;
+        if (alpha > 0.005 && Math.abs(contrast) >= 80) {
+          for (let c = 0; c < 3; c++) {
+            rgba[k + c] = clamp((rgba[k + c] - (1 - alpha) * bg[c]) / alpha, 0, 255);
+          }
+        }
+        rgba[k + 3] = Math.round(rgba[k + 3] * alpha);
+      }
+      tile.width = tile.height = 0;
+      return { width: w, height: h, rgba, softness, originalScale: true };
+    }
     // Short, along-strand averaging rejects sensor grain while retaining the
     // spacing and lateral motion of the sampled individual fibers.
     const aligned = new Float32Array(w * h);
@@ -283,7 +361,7 @@
       const start = Math.max(0, y - window), stop = Math.min(h - 1, y + window);
       let sum = 0;
       for (let j = start; j <= stop; j++) sum += shifts[j];
-      drift[y] = (1 - softness) * shifts[y] + softness * 0.12 * sum / (stop - start + 1);
+      drift[y] = (1 - 0.88 * softness) * sum / (stop - start + 1);
     }
     for (let i = 0; i < luma.length; i++) {
       const k = i * 4;
@@ -299,7 +377,10 @@
         affinity -= 0.89 * warm * smooth((luma[i] - center - 42) / 58);
       }
       if (center > 146 && low < center - 55) affinity -= 0.78 * smooth((center - luma[i] - 43) / 75);
-      const opacity = dense ? 0.25 + 0.73 * ridge : ridge;
+      // Retain dark roots and highlights where the source has a strong fiber.
+      // Fade the ends along the brush path instead of washing out the whole lock.
+      const fiber = 1 - (1 - clamp(ridge, 0, 1)) ** 2.3;
+      const opacity = dense ? 0.38 + 0.61 * fiber : fiber;
       rgba[k + 3] = Math.round(rgba[k + 3] * opacity * affinity);
     }
     tile.width = tile.height = 0;
@@ -375,9 +456,11 @@
   function paint(ctx, stroke, source, analysis) {
     const { points, size } = stroke;
     const dense = stroke.mode === "dense";
-    let path = measure(points);
+    let path = hairPath(points, size);
     const donor = chooseDonor(source, path, size, stroke.source);
-    const texture = extractTexture(source, donor, size, dense, analysis);
+    const middle = path.at(path.length / 2);
+    const targetLight = stroke.source ? source.light(middle.x, middle.y) : null;
+    const texture = extractTexture(source, donor, size, dense, analysis, targetLight);
     const first = points[0];
     if (path.length < size * 0.18) {
       path = measure([{ x: first.x - size * 0.46 * donor.dx, y: first.y - size * 0.46 * donor.dy },
@@ -387,15 +470,16 @@
     const frames = [];
     let left = source.width, right = 0, top = source.height, bottom = 0;
     const length = path.length;
-    const stepCount = Math.max(4, Math.ceil(length / Math.max(2, Math.min(size * 0.19, 16))));
+    const stepCount = Math.max(4, Math.ceil(length / clamp(size * 0.09, 1.2, 7)));
     for (let i = 0; i <= stepCount; i++) {
       const s = length * i / stepCount, p = path.at(s);
       const dir = direction(path, s, Math.max(1, Math.min(size / 5, length / 4)));
-      const tip = smooth((length - s) / Math.min(size * 0.95, length * 0.48));
+      const tip = smooth((length - s) / Math.min(size * 1.3, length * 0.65));
       const root = smooth(s / Math.min(size * 0.45, length * 0.29));
-      const radius = size * 0.5 * (0.68 + 0.32 * root) * (0.32 + 0.68 * tip);
-      const a = { x: p.x + dir.y * radius, y: p.y - dir.x * radius, u: -1, s };
-      const b = { x: p.x - dir.y * radius, y: p.y + dir.x * radius, u: 1, s };
+      const radius = size * 0.5 * (0.72 + 0.28 * root) * (0.09 + 0.91 * tip);
+      const extent = texture.originalScale ? radius : size / 2;
+      const a = { x: p.x + dir.y * radius, y: p.y - dir.x * radius, u: -1, across: -extent, s };
+      const b = { x: p.x - dir.y * radius, y: p.y + dir.x * radius, u: 1, across: extent, s };
       frames.push([a, b]);
       left = Math.min(left, a.x, b.x); right = Math.max(right, a.x, b.x);
       top = Math.min(top, a.y, b.y); bottom = Math.max(bottom, a.y, b.y);
@@ -408,8 +492,11 @@
     const patch = canvas(right - left, bottom - top);
     const pc = patch.getContext("2d");
     const pixels = pc.createImageData(patch.width, patch.height);
-    const edge = dense ? 0.43 : 0.33;
-    const fade = Math.min(size * (0.41 + 0.63 * texture.softness), length * 0.38);
+    const focusWeight = analysis?.confidence === 'high' ? 1 : analysis?.confidence === 'medium' ? 0.5 : 0;
+    const focusEdge = texture.originalScale ? focusWeight * ({soft: 0.06, sharp: -0.04}[analysis?.focus] || 0) : 0;
+    const edge = (dense ? 0.43 : 0.33) + focusEdge;
+    const rootFade = Math.min(size * 0.23, length * 0.2);
+    const tipFade = Math.min(size * (0.42 + 0.24 * texture.softness), length * 0.32);
 
     function triangle(a, b, c) {
       const abx = b.x - a.x, aby = b.y - a.y, acx = c.x - a.x, acy = c.y - a.y;
@@ -428,9 +515,11 @@
           if (beta < -0.00001 || gamma < -0.00001 || beta + gamma > 1.00001) continue;
           const u = a.u + beta * (b.u - a.u) + gamma * (c.u - a.u);
           const s = a.s + beta * (b.s - a.s) + gamma * (c.s - a.s);
-          const opacity = smooth((1 - Math.abs(u)) / edge) * smooth(s / fade) * smooth((length - s) / fade);
-          const across = texture.width / 2 + u * size / 2;
-          const along = texture.height / 2 + s - Math.min(size / 3, length / 3);
+          const opacity = smooth((1 - Math.abs(u)) / edge) * smooth(s / rootFade) * smooth((length - s) / tipFade);
+          // Canvas transforms use pixel edges; the sampled array indexes centers.
+          const centerOffset = texture.originalScale ? 0.5 : 0;
+          const across = texture.width / 2 - centerOffset + a.across + beta * (b.across - a.across) + gamma * (c.across - a.across);
+          const along = texture.height / 2 - centerOffset + s - Math.min(size / 3, length / 3);
           copyTexel(texture, across, along, opacity, pixels.data, ((y - top) * patch.width + x - left) * 4);
         }
       }
@@ -447,6 +536,39 @@
     patch.width = patch.height = 0;
   }
 
+  function cloneStroke(ctx, original, stroke) {
+    const { points, size, source } = stroke;
+    if (!source || !Number.isFinite(source.x) || !Number.isFinite(source.y) ||
+        source.x < 0 || source.y < 0 || source.x >= original.width || source.y >= original.height) {
+      const error = new Error("請先點選原圖中要複製的髮束。");
+      error.code = "CLONE_SOURCE_REQUIRED";
+      throw error;
+    }
+    // Translate pixel centers by whole pixels: the pixel under the source tap
+    // lands exactly under the first destination tap, including fractional taps.
+    const dx = Math.floor(points[0].x) - Math.floor(source.x);
+    const dy = Math.floor(points[0].y) - Math.floor(source.y);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const point of points) {
+      minX = Math.min(minX, point.x); maxX = Math.max(maxX, point.x);
+      minY = Math.min(minY, point.y); maxY = Math.max(maxY, point.y);
+    }
+    const pad = size / 2 + 1;
+    const left = Math.max(0, dx, Math.floor(minX - pad));
+    const top = Math.max(0, dy, Math.floor(minY - pad));
+    const right = Math.min(ctx.canvas.width, dx + original.width, Math.ceil(maxX + pad));
+    const bottom = Math.min(ctx.canvas.height, dy + original.height, Math.ceil(maxY + pad));
+    if (right <= left || bottom <= top) return;
+    const tile = canvas(right - left, bottom - top);
+    const stamp = tile.getContext("2d");
+    stamp.translate(-left, -top);
+    pathThrough(stamp, points, size);
+    stamp.globalCompositeOperation = "source-in";
+    stamp.drawImage(original, dx, dy);
+    ctx.drawImage(tile, left, top);
+    tile.width = tile.height = 0;
+  }
+
   function render(baseCanvas, maskCanvas, strokes, originalCanvas = baseCanvas, analysis = null) {
     const { width, height } = baseCanvas;
     const output = canvas(width, height);
@@ -454,41 +576,48 @@
     const result = output.getContext("2d");
     result.drawImage(baseCanvas, 0, 0);
     if (!strokes.length) return output;
-    const source = readSource(originalCanvas);
+    let source;
     const effects = canvas(width, height);
     const ctx = effects.getContext("2d");
-    let failed;
+    const failed = new Map();
     for (const stroke of strokes) {
       const { size, points, mode } = stroke;
       if (!points.length || !Number.isFinite(size) || size <= 0) continue;
       ctx.save();
-      let missingTexture = false;
-      if (mode === "erase") {
-        ctx.globalCompositeOperation = "destination-out";
-        pathThrough(ctx, points, size + 3);
-      } else if (mode === "strand" || mode === "dense") {
-        try {
+      let failure = null;
+      try {
+        if (mode === "erase") {
+          ctx.globalCompositeOperation = "destination-out";
+          pathThrough(ctx, points, size + 3);
+        } else if (mode === "clone") {
+          cloneStroke(ctx, originalCanvas, stroke);
+        } else if (mode === "strand" || mode === "dense") {
+          source ||= readSource(originalCanvas);
           paint(ctx, stroke, source, analysis);
-        } catch (error) {
-          if (error.code !== "HAIR_TEXTURE_UNAVAILABLE") throw error;
-          missingTexture = true;
-          failed ||= canvas(width, height).getContext("2d", { willReadFrequently: true });
+        }
+      } catch (error) {
+        if (error.code !== "HAIR_TEXTURE_UNAVAILABLE" && error.code !== "CLONE_SOURCE_REQUIRED") throw error;
+        failure = error;
+        if (!failed.has(error.code)) {
+          const mask = canvas(width, height).getContext("2d", { willReadFrequently: true });
+          failed.set(error.code, { mask, error });
         }
       }
       ctx.restore();
-      if (failed) {
-        failed.globalCompositeOperation = missingTexture ? "source-over" : "destination-out";
-        pathThrough(failed, points, size + (missingTexture ? 0 : 3));
+      for (const { mask, error } of failed.values()) {
+        if (failure && failure.code !== error.code) continue;
+        mask.globalCompositeOperation = failure ? "source-over" : "destination-out";
+        pathThrough(mask, points, size + (failure ? 0 : 3));
       }
     }
     // A missing donor only matters if its region still needs an edit after
     // later eraser or replacement brush strokes.
-    if (failed) {
-      failed.globalCompositeOperation = "destination-in";
-      failed.drawImage(maskCanvas, 0, 0, width, height);
-      const alpha = failed.getImageData(0, 0, width, height).data;
-      failed.canvas.width = failed.canvas.height = 0;
-      for (let i = 3; i < alpha.length; i += 4) if (alpha[i] > 8) throw unavailable();
+    for (const { mask, error } of failed.values()) {
+      mask.globalCompositeOperation = "destination-in";
+      mask.drawImage(maskCanvas, 0, 0, width, height);
+      const alpha = mask.getImageData(0, 0, width, height).data;
+      mask.canvas.width = mask.canvas.height = 0;
+      for (let i = 3; i < alpha.length; i += 4) if (alpha[i] > 8) throw error;
     }
     ctx.globalCompositeOperation = "destination-in";
     ctx.drawImage(maskCanvas, 0, 0, width, height);

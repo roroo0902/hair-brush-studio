@@ -292,6 +292,46 @@ main {
   border-radius: 5px;
 }
 
+#source-marker {
+  position: absolute;
+  z-index: 1;
+  width: 17px;
+  height: 17px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: radial-gradient(circle, #19251d 0 2px, white 2px 3px, transparent 3px);
+  box-shadow: 0 0 0 1px #263d2e;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.brush-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.brush-row button {
+  min-width: 0;
+  padding-inline: 2px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.brush-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.clone-mode {
+  margin-left: auto;
+  min-height: 29px;
+  padding: 4px 8px;
+  border-color: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .helper {
   font-size: 12px;
   line-height: 1.45;
@@ -302,7 +342,7 @@ main {
 
 .size-row {
   display: grid;
-  grid-template-columns: auto 1fr 26px;
+  grid-template-columns: auto 1fr 36px;
   gap: 9px;
   align-items: center;
   margin-top: 9px;
