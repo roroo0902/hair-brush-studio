@@ -10,16 +10,20 @@
   const modes = [...document.querySelectorAll('[data-mode]')];
   const fileInput = byId('file-input');
   const size = byId('size');
+  const pickTexture = byId('pick-texture');
+  const autoTexture = byId('auto-texture');
+  const swatch = byId('texture-swatch');
 
   let original, base, preview, baseMarker;
   let history = [], cursor = 0, pending = [];
   let mode = 'strand', active = null, pointerId = null;
+  let donor = null, picking = false, pickPoint = null;
   let hasMarks = false, comparing = false, busy = false;
   let imageName = '', loadId = 0, frame = 0;
   const say = message => { byId('status').textContent = message; };
 
   function controls() {
-    const locked = busy || !!preview || comparing || !!active;
+    const locked = busy || !!preview || comparing || !!active || picking;
     modes.forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
       button.disabled = locked;
@@ -32,39 +36,50 @@
     byId('preview').disabled = locked || !hasMarks;
     byId('apply').hidden = byId('back').hidden = !preview;
     byId('apply').disabled = byId('back').disabled = busy || comparing;
-    byId('compare').disabled = busy || !!active || !(preview || cursor);
+    byId('compare').disabled = busy || picking || !!active || !(preview || cursor);
     byId('compare').setAttribute('aria-pressed', String(comparing));
-    byId('download').disabled = busy || !!active || !!preview || hasMarks || comparing;
-    canvas.style.cursor = locked && !active ? 'default' : 'crosshair';
+    byId('download').disabled = busy || picking || !!active || !!preview || hasMarks || comparing;
+    pickTexture.disabled = autoTexture.disabled = busy || !!preview || comparing || !!active || !!pickPoint;
+    pickTexture.setAttribute('aria-pressed', String(picking));
+    autoTexture.hidden = !donor;
+    swatch.hidden = !donor;
+    canvas.style.cursor = locked && !active && !picking ? 'default' : 'crosshair';
   }
 
   function paint() {
     frame = 0;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(comparing ? original : preview || base, 0, 0);
-    if (!comparing && !preview) {
+    ctx.drawImage(comparing || picking ? original : preview || base, 0, 0);
+    if (!comparing && !picking && !preview) {
       ctx.globalAlpha = 0.57;
       ctx.drawImage(mask, 0, 0);
       ctx.globalAlpha = 1;
     }
-    if (active) drawLoupe(active.points[active.points.length - 1]);
+    if (active) drawLoupe(active.points[active.points.length - 1], active.size);
+    if (pickPoint) drawLoupe(pickPoint, 0);
   }
 
   function schedulePaint() {
     if (!frame) frame = requestAnimationFrame(paint);
   }
 
-  function drawLoupe(point) {
+  function drawLoupe(point, diameter) {
     const side = loupe.width;
     const scale = canvas.width / canvas.getBoundingClientRect().width;
-    const view = Math.min(canvas.width, canvas.height, Math.max(active.size * 1.8, scale * 42));
+    const view = Math.min(canvas.width, canvas.height, Math.max(diameter * 1.8, scale * 42));
     const x = Math.max(0, Math.min(canvas.width - view, point.x - view / 2));
     const y = Math.max(0, Math.min(canvas.height - view, point.y - view / 2));
     const lens = loupe.getContext('2d');
     lens.clearRect(0, 0, side, side);
     lens.drawImage(canvas, x, y, view, view, 0, 0, side, side);
     lens.beginPath();
-    lens.arc((point.x - x) * side / view, (point.y - y) * side / view, active.size * side / view / 2, 0, Math.PI * 2);
+    const cx = (point.x - x) * side / view, cy = (point.y - y) * side / view;
+    if (diameter) {
+      lens.arc(cx, cy, diameter * side / view / 2, 0, Math.PI * 2);
+    } else {
+      lens.moveTo(cx - 10, cy); lens.lineTo(cx + 10, cy);
+      lens.moveTo(cx, cy - 10); lens.lineTo(cx, cy + 10);
+    }
     lens.strokeStyle = 'rgba(0,0,0,.6)';
     lens.lineWidth = 4;
     lens.stroke();
@@ -105,6 +120,23 @@
     return false;
   }
 
+  function showTexture() {
+    byId('texture-hint').textContent = picking ? '點選原圖中的髮束，放開即可取樣。' :
+      donor ? '本次預覽使用這處原圖髮質。' : '自動從落筆附近尋找髮質。';
+    if (!donor) return;
+    const side = Math.min(48, original.width, original.height);
+    const x = Math.max(0, Math.min(original.width - side, donor.x - side / 2));
+    const y = Math.max(0, Math.min(original.height - side, donor.y - side / 2));
+    const thumb = swatch.getContext('2d');
+    thumb.clearRect(0, 0, swatch.width, swatch.height);
+    thumb.drawImage(original, x, y, side, side, 0, 0, swatch.width, swatch.height);
+  }
+
+  function renderBatch(strokes, texture) {
+    const sourced = texture ? strokes.map(stroke => ({ ...stroke, source: texture })) : strokes;
+    return HairRenderer.render(base, mask, sourced, original);
+  }
+
   // A commit marker groups the preceding brush strokes into one applied edit.
   // History retains the paths so undoing across an apply need not store full-size bitmaps.
   function restore() {
@@ -117,7 +149,7 @@
       for (const action of actions.slice(0, last + 1)) {
         if (action.apply) {
           rebuildMask(group);
-          base = HairRenderer.render(base, mask, group);
+          base = renderBatch(group, action.source);
           group = [];
         } else group.push(action);
       }
@@ -138,7 +170,7 @@
 
   function stopStroke() {
     const captured = pointerId;
-    active = null;
+    active = pickPoint = null;
     pointerId = null;
     loupe.hidden = true;
     if (captured !== null && canvas.hasPointerCapture(captured)) canvas.releasePointerCapture(captured);
@@ -147,6 +179,8 @@
   function reset(image, name, note) {
     stopStroke();
     original = base = image;
+    picking = false;
+    donor = null;
     mode = 'strand';
     preview = baseMarker = undefined;
     history = []; cursor = 0; pending = [];
@@ -155,6 +189,7 @@
     canvas.width = mask.width = image.width;
     canvas.height = mask.height = image.height;
     byId('filename').textContent = name;
+    showTexture();
     schedulePaint();
     controls();
     say(note);
@@ -162,7 +197,7 @@
 
   function openDemo() {
     ++loadId;
-    reset(BrushDemo.create(), '髮型示範圖', '選擇畫筆，沿著瀏海生長的方向畫一筆。');
+    reset(BrushDemo.create(), '髮型示範圖', '可在範例上試畫，或按「上傳圖片」開啟自己的照片。');
   }
 
   function location(event) {
@@ -173,8 +208,44 @@
     };
   }
 
+  function setPicking(on) {
+    stopStroke();
+    picking = on;
+    showTexture();
+    schedulePaint();
+    controls();
+    if (on) canvas.scrollIntoView({ block: 'nearest' });
+  }
+
+  pickTexture.onclick = () => {
+    setPicking(!picking);
+    say(picking ? '請在原圖點選一處光線、髮流與補髮處相近的頭髮。' : '已取消取樣。');
+  };
+  autoTexture.onclick = () => {
+    donor = null;
+    setPicking(false);
+    say('已改為自動取樣，可重新預覽目前的筆跡。');
+  };
+  document.addEventListener('keydown', event => {
+    if (picking && event.key === 'Escape') { setPicking(false); say('已取消取樣。'); }
+  });
+
+  // The canvas owns the touch gesture. Ending a brush drag must leave the
+  // next tap on the sampling and preview controls available immediately.
+  canvas.addEventListener('touchstart', event => {
+    if (event.cancelable) event.preventDefault();
+  }, { passive: false });
   canvas.addEventListener('pointerdown', event => {
-    if (busy || preview || comparing || active || event.button !== 0 || !event.isPrimary) return;
+    if (busy || preview || comparing || pointerId !== null || event.button !== 0 || !event.isPrimary) return;
+    if (picking) {
+      pickPoint = location(event);
+      pointerId = event.pointerId;
+      canvas.setPointerCapture(pointerId);
+      loupe.hidden = false;
+      controls();
+      schedulePaint();
+      return;
+    }
     if (mode === 'erase' && !hasMarks) { say('先用碎髮或濃密髮標記要修改的位置。'); return; }
     pointerId = event.pointerId;
     canvas.setPointerCapture(pointerId);
@@ -195,12 +266,26 @@
 
   canvas.addEventListener('pointermove', event => {
     if (event.pointerId !== pointerId) return;
+    if (picking) { pickPoint = location(event); schedulePaint(); return; }
     const samples = event.getCoalescedEvents?.();
     for (const sample of samples?.length ? samples : [event]) extend(sample);
     schedulePaint();
   });
   canvas.addEventListener('pointerup', event => {
     if (event.pointerId !== pointerId) return;
+    if (picking) {
+      const point = location(event);
+      stopStroke();
+      if (point.x >= 0 && point.x < original.width && point.y >= 0 && point.y < original.height &&
+          original.getContext('2d').getImageData(Math.floor(point.x), Math.floor(point.y), 1, 1).data[3] > 32) {
+        donor = point;
+        setPicking(false);
+        say(hasMarks ? '已更新髮質，可直接重新預覽目前的筆跡。' : '已取樣。沿著想延伸的方向畫出補髮範圍。');
+      } else {
+        schedulePaint(); controls(); say('請在圖片內有頭髮的位置取樣。');
+      }
+      return;
+    }
     extend(event);
     const stroke = active;
     stopStroke();
@@ -228,8 +313,15 @@
     controls();
   }));
   size.addEventListener('input', controls);
-  byId('undo').onclick = () => { cursor--; restore(); say('已復原一步。'); };
-  byId('redo').onclick = () => { cursor++; restore(); say('已重做一步。'); };
+  function moveHistory(delta) {
+    const crossed = history[delta < 0 ? cursor - 1 : cursor];
+    if (crossed.apply) { donor = crossed.source || null; showTexture(); }
+    cursor += delta;
+    restore();
+    say(delta < 0 ? '已復原一步。' : '已重做一步。');
+  }
+  byId('undo').onclick = () => moveHistory(-1);
+  byId('redo').onclick = () => moveHistory(1);
   byId('preview').onclick = () => {
     const generation = loadId;
     busy = true;
@@ -238,9 +330,13 @@
     requestAnimationFrame(() => setTimeout(() => {
       if (generation !== loadId) return;
       try {
-        preview = HairRenderer.render(base, mask, pending);
+        preview = renderBatch(pending, donor);
         say('效果預覽中。可以比較原圖、返回調整，或套用這次修改。');
-      } catch { say('這次預覽無法完成，請縮小標記範圍後再試一次。'); }
+      } catch (error) {
+        say(error.code === 'HAIR_TEXTURE_UNAVAILABLE'
+          ? '找不到清楚的髮絲紋理。請按「從原圖取樣」，點選紋理清楚且光線相近的髮束，再產生預覽。'
+          : '這次預覽無法完成，請縮小標記範圍後再試一次。');
+      }
       busy = false;
       schedulePaint();
       controls();
@@ -251,7 +347,7 @@
     schedulePaint(); controls(); say('已返回畫筆，剛才的標記仍保留。');
   };
   byId('apply').onclick = () => {
-    baseMarker = { apply: true };
+    baseMarker = { apply: true, source: donor };
     push(baseMarker);
     base = preview;
     preview = undefined;

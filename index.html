@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f7f2">
   <title>髮筆工作室｜局部修髮</title>
-  <link rel="stylesheet" href="styles.css">
-  <script defer src="renderer.js"></script>
+  <link rel="stylesheet" href="styles.css?v=2">
+  <script defer src="renderer.js?v=2"></script>
   <script defer src="demo.js"></script>
-  <script defer src="app.js"></script>
+  <script defer src="app.js?v=2"></script>
 </head>
 <body>
   <header class="site-header">
@@ -17,7 +17,7 @@
       <nav class="file-actions" aria-label="圖片來源">
         <button id="demo" class="button quiet-button" type="button">載入範例</button>
         <label class="button upload-button">
-          <span class="upload-icon" aria-hidden="true">↑</span>開啟圖片
+          <span class="upload-icon" aria-hidden="true">↑</span>上傳圖片
           <input id="file-input" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp">
         </label>
       </nav>
@@ -26,7 +26,7 @@
   <main id="workspace">
     <div class="page-heading">
       <h1>局部修髮</h1>
-      <p>沿著髮流塗出想調整的範圍，再預覽效果。</p>
+      <p>從圖片取樣髮絲，沿著髮流塗出想修整的範圍。</p>
     </div>
     <div class="editor-layout">
       <section class="canvas-card" aria-label="圖片編輯區">
@@ -45,9 +45,20 @@
           <canvas id="canvas" width="1000" height="1000" aria-label="修髮畫布，拖曳畫筆可標記要修改的區域">請使用支援畫布的瀏覽器。</canvas>
           <canvas id="loupe" width="180" height="180" hidden aria-hidden="true"></canvas>
         </div>
-        <div class="canvas-status"><span aria-hidden="true" class="status-dot"></span><p id="status" role="status" aria-live="polite">可直接在範例圖片上試畫，或開啟自己的圖片。</p></div>
+        <div class="canvas-status"><span aria-hidden="true" class="status-dot"></span><p id="status" role="status" aria-live="polite">可直接在範例圖片上試畫，或上傳自己的圖片。</p></div>
       </section>
       <aside class="tool-panel" aria-label="編輯工具">
+        <section class="texture-section" aria-labelledby="texture-title">
+          <div class="texture-toolbar">
+            <h2 id="texture-title">髮絲取樣</h2>
+            <button id="pick-texture" class="button sample-button" type="button" aria-pressed="false" aria-describedby="texture-hint">從原圖取樣</button>
+          </div>
+          <div class="texture-details">
+            <canvas id="texture-swatch" width="64" height="64" aria-label="已選取的髮絲紋理" hidden></canvas>
+            <p id="texture-hint" aria-live="polite">目前自動取樣，可指定圖片中的一處頭髮。</p>
+            <button id="auto-texture" type="button" class="reset-texture" hidden>改用自動</button>
+          </div>
+        </section>
         <section class="brush-section" aria-labelledby="brush-title">
           <h2 id="brush-title">畫筆工具</h2>
           <div class="tool-list" role="group" aria-labelledby="brush-title">
