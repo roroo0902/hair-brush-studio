@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f7f2">
+  <title>髮筆工作室｜局部修髮</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="renderer.js"></script>
+  <script defer src="demo.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i></span>髮筆工作室</div>
+      <nav class="file-actions" aria-label="圖片來源">
+        <button id="demo" class="button quiet-button" type="button">載入範例</button>
+        <label class="button upload-button">
+          <span class="upload-icon" aria-hidden="true">↑</span>開啟圖片
+          <input id="file-input" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp">
+        </label>
+      </nav>
+    </div>
+  </header>
+  <main id="workspace">
+    <div class="page-heading">
+      <h1>局部修髮</h1>
+      <p>沿著髮流塗出想調整的範圍，再預覽效果。</p>
+    </div>
+    <div class="editor-layout">
+      <section class="canvas-card" aria-label="圖片編輯區">
+        <div class="canvas-toolbar">
+          <div class="file-info">
+            <span class="file-dot" aria-hidden="true"></span><span id="filename">範例圖片</span>
+          </div>
+          <div class="history-tools">
+            <button id="undo" class="icon-button history-button" type="button" aria-label="復原上一筆" title="復原上一筆" disabled><span aria-hidden="true">↶</span></button>
+            <button id="redo" class="icon-button history-button" type="button" aria-label="重做上一筆" title="重做上一筆" disabled><span aria-hidden="true">↷</span></button>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <button id="compare" class="compare-button" type="button" aria-pressed="false"><span class="split-icon" aria-hidden="true"></span>原圖</button>
+          </div>
+        </div>
+        <div id="stage" class="stage">
+          <canvas id="canvas" width="1000" height="1000" aria-label="修髮畫布，拖曳畫筆可標記要修改的區域">請使用支援畫布的瀏覽器。</canvas>
+          <canvas id="loupe" width="180" height="180" hidden aria-hidden="true"></canvas>
+        </div>
+        <div class="canvas-status"><span aria-hidden="true" class="status-dot"></span><p id="status" role="status" aria-live="polite">可直接在範例圖片上試畫，或開啟自己的圖片。</p></div>
+      </section>
+      <aside class="tool-panel" aria-label="編輯工具">
+        <section class="brush-section" aria-labelledby="brush-title">
+          <h2 id="brush-title">畫筆工具</h2>
+          <div class="tool-list" role="group" aria-labelledby="brush-title">
+            <button type="button" class="tool-choice" data-mode="strand" aria-pressed="true">
+              <span class="tool-icon"><i class="strand-icon" aria-hidden="true"></i></span>
+              <span class="tool-copy"><strong>碎髮</strong><small>補上細緻髮絲</small></span>
+              <span class="selection" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="tool-choice" data-mode="dense" aria-pressed="false">
+              <span class="tool-icon"><i class="dense-icon" aria-hidden="true"></i></span>
+              <span class="tool-copy"><strong>濃密髮</strong><small>增加局部髮量</small></span>
+              <span class="selection" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="tool-choice" data-mode="erase" aria-pressed="false">
+              <span class="tool-icon"><i class="erase-icon" aria-hidden="true"></i></span>
+              <span class="tool-copy"><strong>橡皮擦</strong><small>擦除範圍標記</small></span>
+              <span class="selection" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div class="brush-size">
+            <div class="size-heading"><label for="size">筆刷大小</label><span class="size-reading"><output id="size-value" for="size">32</output><span> px</span></span></div>
+            <input type="range" id="size" min="4" max="120" step="1" value="32" aria-label="筆刷大小，像素">
+          </div>
+        </section>
+        <div class="result-actions">
+          <button id="preview" class="button primary-button" type="button" disabled><span aria-hidden="true">✧</span>產生預覽</button>
+          <button id="apply" class="button primary-button" type="button" hidden><span aria-hidden="true">✓</span>套用效果</button>
+          <button id="back" class="button secondary-button" type="button" hidden>返回修改</button>
+          <button id="download" class="button secondary-button" type="button"><span class="download-icon" aria-hidden="true">↓</span>下載 PNG</button>
+        </div>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>
